@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { AppError } from "@/lib/errors";
 
 export interface Mail {
   to: string;
@@ -15,11 +16,19 @@ export interface Mailer {
 /** Keeps mail in memory. Used by tests. */
 export class MemoryMailer implements Mailer {
   sent: Mail[] = [];
+  /** Tests set this to make the next send fail, as a provider refusal would. */
+  failNext: string | null = null;
   async send(mail: Mail) {
+    if (this.failNext) {
+      const message = this.failNext;
+      this.failNext = null;
+      throw Object.assign(new Error(message), { name: "MessageRejected" });
+    }
     this.sent.push(mail);
   }
   clear() {
     this.sent = [];
+    this.failNext = null;
   }
   last(to?: string): Mail | undefined {
     const list = to ? this.sent.filter((m) => m.to.toLowerCase() === to.toLowerCase()) : this.sent;
@@ -95,4 +104,19 @@ export function appUrl(pathname: string): string {
   // Render sets RENDER_EXTERNAL_URL, which is used until the app's own domain is connected.
   const base = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || "http://localhost:3000").replace(/\/$/, "");
   return `${base}${pathname}`;
+}
+
+/**
+ * Sends an email. If the provider refuses it, the reason is logged for the admin (never the
+ * message itself) and a plain message is thrown that screens can show instead of crashing.
+ */
+export async function deliver(mail: Mail): Promise<void> {
+  try {
+    await getMailer().send(mail);
+  } catch (err) {
+    const e = err as { name?: string; message?: string };
+    const domain = mail.to.split("@")[1] ?? "?";
+    console.error(`[mail] Sending "${mail.subject}" to an address at ${domain} failed: ${e.name ?? "Error"}: ${e.message ?? String(err)}`);
+    throw new AppError("invalid", "The email couldn't be sent. Please try again later; if it keeps failing, check the email settings.");
+  }
 }

@@ -7,7 +7,7 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, type Tx, type Db } from "@/db";
 import { checkouts, customers, events, groups, payments, squareConnections } from "@/db/schema";
 import { AppError, conflict, invalid, notFound } from "@/lib/errors";
-import { appUrl, getMailer } from "@/lib/mail/mailer";
+import { appUrl, deliver } from "@/lib/mail/mailer";
 import {
   getSquare,
   newIdempotencyKey,
@@ -257,7 +257,6 @@ export async function startCheckout(actor: Actor, eventId: string, customerIds: 
         .update(checkouts)
         .set({ squareCheckoutId: l.id, squareOrderId: l.orderId, url: l.url, updatedAt: new Date() })
         .where(eq(checkouts.id, row.id));
-      if (how.buyerEmail) await emailLink(event.name, how.buyerEmail, l.url, row.amountCents, row.currency, checkout.note);
     }
   } catch (err) {
     // Nothing was charged: close the checkout so the tickets can be paid another way.
@@ -267,12 +266,17 @@ export async function startCheckout(actor: Actor, eventId: string, customerIds: 
       .where(eq(checkouts.id, row.id));
     squareFailure(err);
   }
+  if (how.kind === "link" && how.buyerEmail) {
+    // The link exists either way; if the email fails, staff can copy or re-send it from the next screen.
+    const [c] = await db.select({ url: checkouts.url }).from(checkouts).where(eq(checkouts.id, row.id));
+    await emailLink(event.name, how.buyerEmail, c!.url!, row.amountCents, row.currency, checkout.note).catch(() => undefined);
+  }
   return row.id;
 }
 
 async function emailLink(eventName: string, to: string, url: string, amountCents: number, currency: string, what: string) {
   const amount = new Intl.NumberFormat("en", { style: "currency", currency }).format(amountCents / 100);
-  await getMailer().send({
+  await deliver({
     to,
     subject: `Payment for your ${eventName} tickets`,
     text: `Hello,\n\nPlease use this secure Square link to pay ${amount} for ${what}:\n\n${url}\n\nTickets are non-refundable.\n`,

@@ -7,7 +7,7 @@ import { db } from "@/db";
 import { customers, events, orders } from "@/db/schema";
 import { invalid, notFound } from "@/lib/errors";
 import { formatPhone } from "@/lib/phone";
-import { appUrl, getMailer } from "@/lib/mail/mailer";
+import { appUrl, deliver } from "@/lib/mail/mailer";
 import { cleanPerson, contactFor } from "./customers";
 import { authorize, type Actor } from "./permissions";
 
@@ -38,7 +38,7 @@ export async function sendBuyerPageEmail(orderId: string): Promise<boolean> {
   if (!order.buyerEmail) return false;
   const many = order.ticketQuantity > 1;
   try {
-    await getMailer().send({
+    await deliver({
       to: order.buyerEmail,
       subject: `Your tickets for ${event.name} ${eventYear(event.date)}`,
       text:

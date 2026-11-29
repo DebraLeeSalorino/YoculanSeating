@@ -73,8 +73,9 @@ Approval usually takes about a day.
 ### Give the app a sending key
 
 1. In the AWS console, open **IAM → Users → Create user**, name it `yoculan-seating-mail`, no console access.
-2. **Attach policies directly → Create policy → JSON**, paste the policy below (replace `REGION` and
-   `ACCOUNT_ID`; your account ID is in the top-right menu), name it `yoculan-ses-send`, and attach it.
+2. **Attach policies directly → Create policy → JSON**, paste the policy below (replace `REGION`, for
+   example `us-east-2`), name it `yoculan-ses-send`, and attach it. The configuration-set line is needed
+   because SES's setup wizard makes a default configuration set, and sending is checked against it too.
 
    ```json
    {
@@ -83,14 +84,17 @@ Approval usually takes about a day.
        {
          "Effect": "Allow",
          "Action": "ses:SendEmail",
-         "Resource": "arn:aws:ses:REGION:ACCOUNT_ID:identity/yoculantickets.com"
+         "Resource": [
+           "arn:aws:ses:REGION:*:identity/yoculantickets.com",
+           "arn:aws:ses:REGION:*:configuration-set/*"
+         ]
        }
      ]
    }
    ```
 
 3. Open the new user, then **Security credentials → Create access key → Application running outside AWS**.
-4. In Render's **Environment** for the service, set `AWS_REGION` (for example `us-east-1`),
+4. In Render's **Environment** for the service, set `AWS_REGION` (for example `us-east-2`),
    `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, then change `MAIL_TRANSPORT` from `log` to `ses`. Save.
 
 The key can only send email from `yoculantickets.com`, so a leaked key can't do anything else.

@@ -7,7 +7,7 @@ import { authTokens, events, memberships, sessions, users } from "@/db/schema";
 import { conflict, forbidden, invalid, notFound } from "@/lib/errors";
 import { hashPassword, passwordProblem, verifyPassword } from "@/lib/auth/password";
 import { hashToken, newToken } from "@/lib/auth/tokens";
-import { appUrl, getMailer } from "@/lib/mail/mailer";
+import { appUrl, deliver } from "@/lib/mail/mailer";
 import { authorize, ROLE_LABELS, type Actor, type Role } from "./permissions";
 
 export const SESSION_DAYS = 30;
@@ -144,6 +144,26 @@ export async function inviteUser(
     .where(and(eq(memberships.userId, user.id), eq(memberships.eventId, eventId)));
   if (existing && !existing.removedAt) throw conflict(`${user.name} already has access to this event.`);
 
+  // Send the email first, so a failed email leaves nothing half done and the invite can be retried.
+  const roleLabel = ROLE_LABELS[input.role].toLowerCase();
+  if (user.passwordHash) {
+    await deliver({
+      to: user.email,
+      subject: `You've been given access to ${event.name}`,
+      text: `Hello ${user.name},\n\nYou can now sign in to ${event.name} as ${roleLabel}.\n\n${appUrl("/login")}\n`,
+    });
+  } else {
+    const token = await issueToken("invite", user.id, INVITE_LINK_DAYS * 24 * 3600 * 1000, actor.userId);
+    await deliver({
+      to: user.email,
+      subject: `Invitation to ${event.name}`,
+      text:
+        `Hello ${user.name},\n\nYou've been invited to help with ${event.name} as ${roleLabel}.\n` +
+        `Choose a password to set up your account:\n\n${appUrl(`/invite/${token}`)}\n\n` +
+        `This link works once and expires in ${INVITE_LINK_DAYS} days.\n`,
+    });
+  }
+
   if (existing) {
     await db
       .update(memberships)
@@ -153,25 +173,6 @@ export async function inviteUser(
     await db
       .insert(memberships)
       .values({ eventId, userId: user.id, role: input.role, invitedBy: actor.userId, updatedBy: actor.userId });
-  }
-
-  const roleLabel = ROLE_LABELS[input.role].toLowerCase();
-  if (user.passwordHash) {
-    await getMailer().send({
-      to: user.email,
-      subject: `You've been given access to ${event.name}`,
-      text: `Hello ${user.name},\n\nYou can now sign in to ${event.name} as ${roleLabel}.\n\n${appUrl("/login")}\n`,
-    });
-  } else {
-    const token = await issueToken("invite", user.id, INVITE_LINK_DAYS * 24 * 3600 * 1000, actor.userId);
-    await getMailer().send({
-      to: user.email,
-      subject: `Invitation to ${event.name}`,
-      text:
-        `Hello ${user.name},\n\nYou've been invited to help with ${event.name} as ${roleLabel}.\n` +
-        `Choose a password to set up your account:\n\n${appUrl(`/invite/${token}`)}\n\n` +
-        `This link works once and expires in ${INVITE_LINK_DAYS} days.\n`,
-    });
   }
   return { userId: user.id, restored: !!existing };
 }
@@ -186,12 +187,20 @@ export async function acceptInvite(token: string, password: string): Promise<str
 
 // ---------- Password reset ----------
 
-/** Always succeeds silently, so the form never reveals which emails have accounts. */
-export async function requestPasswordReset(email: string, requestedBy?: string): Promise<void> {
+/**
+ * The "Forgot password" form. Always looks the same to the person asking, so it never reveals
+ * which emails have accounts; a failed email is logged for the admin.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await sendResetEmail(email).catch(() => undefined);
+}
+
+/** Sends a reset link. Throws a plain message if the email can't be sent. */
+async function sendResetEmail(email: string, requestedBy?: string): Promise<void> {
   const user = await findUserByEmail(email);
   if (!user || !user.passwordHash) return;
   const token = await issueToken("password_reset", user.id, RESET_LINK_MINUTES * 60 * 1000, requestedBy);
-  await getMailer().send({
+  await deliver({
     to: user.email,
     subject: "Reset your password",
     text:
@@ -209,7 +218,7 @@ export async function adminSendReset(actor: Actor, eventId: string, userId: stri
     .innerJoin(users, eq(users.id, memberships.userId))
     .where(and(eq(memberships.eventId, eventId), eq(memberships.userId, userId), isNull(memberships.removedAt)));
   if (!m) throw notFound("That user");
-  await requestPasswordReset(m.email, actor.userId);
+  await sendResetEmail(m.email, actor.userId);
 }
 
 export async function resetPassword(token: string, password: string): Promise<string> {
